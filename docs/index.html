@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cronwise — cron expression checker</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.5;color:#1a1a2e;background:#fafaff}
+  h1{margin-bottom:4px} .sub{color:#555;margin-top:0}
+  input{font-family:ui-monospace,monospace;font-size:18px;padding:10px;width:100%;box-sizing:border-box;border:2px solid #6c5ce7;border-radius:8px}
+  button{margin-top:10px;padding:10px 22px;font-size:16px;background:#6c5ce7;color:#fff;border:0;border-radius:8px;cursor:pointer}
+  .err{color:#c0392b;font-weight:600} li{font-family:ui-monospace,monospace}
+  code{background:#eee;padding:1px 5px;border-radius:4px}
+  .examples button{background:#e6e2ff;color:#333;font-size:13px;padding:5px 10px;margin:4px 4px 0 0}
+</style>
+</head>
+<body>
+<h1>⏰ Cronwise</h1>
+<p class="sub">Strict 5-field cron parser + next-fire calculator. Code Olympics Winter 2026, Precision track.
+Source &amp; tests: <a href="https://github.com/DanielMax937/cronwise">github.com/DanielMax937/cronwise</a></p>
+<input id="expr" value="*/15 9-17 * * MON-FRI" aria-label="cron expression">
+<div class="examples">
+  <button data-e="0 0 13 * FRI">0 0 13 * FRI (dom OR dow)</button>
+  <button data-e="0 12 29 FEB *">0 12 29 FEB * (leap day)</button>
+  <button data-e="0 0 31 2 *">0 0 31 2 * (impossible)</button>
+  <button data-e="60 * * * *">60 * * * * (invalid)</button>
+</div>
+<button id="go">Next 5 fire times</button>
+<p id="msg"></p>
+<ul id="out"></ul>
+<p>Fields: <code>minute hour day-of-month month day-of-week</code>. Supports <code>*</code>, lists,
+ranges, steps, <code>JAN</code>–<code>DEC</code>, <code>SUN</code>–<code>SAT</code>; Sunday is 0 or 7.
+When both day fields are restricted, either matching fires (Vixie rule). Times are your local timezone.</p>
+<script>
+const MONTHS={JAN:1,FEB:2,MAR:3,APR:4,MAY:5,JUN:6,JUL:7,AUG:8,SEP:9,OCT:10,NOV:11,DEC:12};
+const DOWS={SUN:0,MON:1,TUE:2,WED:3,THU:4,FRI:5,SAT:6};
+const FIELDS=[["minute",0,59,null],["hour",0,23,null],["day-of-month",1,31,null],["month",1,12,MONTHS],["day-of-week",0,7,DOWS]];
+function val(tok,field,lo,hi,aliases){
+  if(aliases&&aliases[tok.toUpperCase()]!==undefined)return aliases[tok.toUpperCase()];
+  if(!/^\d+$/.test(tok))throw new Error(field+": invalid value '"+tok+"'");
+  const v=+tok; if(v<lo||v>hi)throw new Error(field+": value "+v+" out of range "+lo+"-"+hi);
+  return v;
+}
+function parseField(text,field,lo,hi,aliases){
+  const out=new Set();
+  for(const item of text.split(",")){
+    if(item==="")throw new Error(field+": empty list item");
+    const[base,stepText]=item.split("/");
+    let step=1;
+    if(stepText!==undefined){ if(!/^\d+$/.test(stepText)||+stepText===0)throw new Error(field+": invalid step '"+stepText+"'"); step=+stepText; }
+    let start,end;
+    if(base==="*"){start=lo;end=hi;}
+    else if(base.includes("-")){const[a,b]=base.split("-");start=val(a,field,lo,hi,aliases);end=val(b,field,lo,hi,aliases);
+      if(start>end)throw new Error(field+": reversed range '"+base+"'");}
+    else{start=val(base,field,lo,hi,aliases);end=stepText!==undefined?hi:start;}
+    for(let v=start;v<=end;v+=step)out.add(v);
+  }
+  if(field==="day-of-week"&&out.has(7)){out.delete(7);out.add(0);}
+  return out;
+}
+function parse(expr){
+  const parts=expr.trim().split(/\s+/);
+  if(parts.length!==5)throw new Error("expected 5 fields, got "+parts.length);
+  const p=parts.map((t,i)=>parseField(t,...FIELDS[i]));
+  return{min:p[0],hour:p[1],dom:p[2],mon:p[3],dow:p[4],domR:parts[2]!=="*",dowR:parts[4]!=="*"};
+}
+function dayOk(e,d){
+  const dom=e.dom.has(d.getDate()),dow=e.dow.has(d.getDay());
+  if(e.domR&&e.dowR)return dom||dow;
+  if(e.domR)return dom; if(e.dowR)return dow; return true;
+}
+function nextAfter(e,from){
+  const d=new Date(from); d.setSeconds(0,0); d.setMinutes(d.getMinutes()+1);
+  const limit=new Date(d.getTime()+5*366*864e5);
+  while(d<=limit){
+    if(!e.mon.has(d.getMonth()+1)){d.setDate(1);d.setHours(0,0);d.setMonth(d.getMonth()+1);continue;}
+    if(!dayOk(e,d)){d.setDate(d.getDate()+1);d.setHours(0,0);continue;}
+    if(!e.hour.has(d.getHours())){d.setHours(d.getHours()+1,0);continue;}
+    if(!e.min.has(d.getMinutes())){d.setMinutes(d.getMinutes()+1);continue;}
+    return new Date(d);
+  }
+  throw new Error("never fires within 5 years");
+}
+function run(){
+  const msg=document.getElementById("msg"),out=document.getElementById("out");
+  out.innerHTML="";msg.textContent="";msg.className="";
+  try{
+    const e=parse(document.getElementById("expr").value);
+    let cursor=new Date();
+    for(let i=0;i<5;i++){cursor=nextAfter(e,cursor);
+      const li=document.createElement("li");
+      li.textContent=cursor.toLocaleString(undefined,{weekday:"short",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false});
+      out.appendChild(li);}
+  }catch(err){msg.textContent="error: "+err.message;msg.className="err";}
+}
+document.getElementById("go").onclick=run;
+document.querySelectorAll(".examples button").forEach(b=>b.onclick=()=>{
+  document.getElementById("expr").value=b.dataset.e;run();});
+run();
+</script>
+</body>
+</html>
